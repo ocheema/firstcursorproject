@@ -18,7 +18,6 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import com.joinqueue.notifier.databinding.ActivityMainBinding
-import kotlin.random.Random
 
 class MainActivity : AppCompatActivity() {
     private lateinit var binding: ActivityMainBinding
@@ -39,6 +38,7 @@ class MainActivity : AppCompatActivity() {
         Notifier.ensureChannel(this)
         requestNotificationPermissionIfNeeded()
         setupWebView()
+        binding.intervalSeconds.setText(Prefs.clickIntervalSeconds(this).toString())
         binding.webView.loadUrl(Prefs.campaignUrl(this))
         setStatus("Log into Feather below, then tap Start. Keep this screen open.")
 
@@ -48,6 +48,11 @@ class MainActivity : AppCompatActivity() {
             binding.webView.loadUrl(Prefs.campaignUrl(this))
             setStatus("Reloading campaign page…")
         }
+    }
+
+    override fun onPause() {
+        persistIntervalFromUi()
+        super.onPause()
     }
 
     private fun setupWebView() {
@@ -80,6 +85,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun startClicker() {
         if (running) return
+        val interval = persistIntervalFromUi()
         joined = false
         attempts = 0
         running = true
@@ -90,10 +96,14 @@ class MainActivity : AppCompatActivity() {
             Intent(this, ClickerForegroundService::class.java)
         )
         Notifier.updateProgress(this, "Clicker running…", silent = true)
-        setStatus("Starting — first click soon…")
+        setStatus("Starting — base ${interval}s ±${Prefs.INTERVAL_JITTER_SECONDS}s")
         // Let the page settle, then begin
         handler.postDelayed(loopRunnable, 3000)
-        Toast.makeText(this, "Clicker started — leave this app open on the campaign page", Toast.LENGTH_LONG).show()
+        Toast.makeText(
+            this,
+            "Clicker started — interval ${interval}s ±${Prefs.INTERVAL_JITTER_SECONDS}s",
+            Toast.LENGTH_LONG
+        ).show()
     }
 
     private fun stopClicker(message: String) {
@@ -177,9 +187,23 @@ class MainActivity : AppCompatActivity() {
 
     private fun scheduleNext() {
         if (!running || joined) return
-        val delay = 7000L + Random.nextLong(0, 6001)
-        setStatus("${Prefs.status(this)}\nNext try in ${delay / 1000}s")
+        val delay = Prefs.nextClickDelayMs(this)
+        val base = Prefs.clickIntervalSeconds(this)
+        setStatus(
+            "${Prefs.status(this)}\nNext try in ${"%.1f".format(delay / 1000.0)}s " +
+                "(base ${base}s ±${Prefs.INTERVAL_JITTER_SECONDS}s)"
+        )
         handler.postDelayed(loopRunnable, delay)
+    }
+
+    /** Reads the interval field, persists it, and returns the stored value. */
+    private fun persistIntervalFromUi(): Int {
+        val parsed = binding.intervalSeconds.text?.toString()?.trim()?.toIntOrNull()
+            ?: Prefs.DEFAULT_INTERVAL_SECONDS
+        val seconds = parsed.coerceAtLeast(1)
+        Prefs.setClickIntervalSeconds(this, seconds)
+        binding.intervalSeconds.setText(seconds.toString())
+        return seconds
     }
 
     private fun eval(script: String, callback: (String?) -> Unit) {
