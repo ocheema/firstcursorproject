@@ -22,6 +22,7 @@ import com.joinqueue.notifier.databinding.ActivityMainBinding
 class MainActivity : AppCompatActivity() {
     private lateinit var binding: ActivityMainBinding
     private val handler = Handler(Looper.getMainLooper())
+    private val cycleGate = ClickCycleGate()
     private var attempts = 0
     private var running = false
     private var joined = false
@@ -89,6 +90,7 @@ class MainActivity : AppCompatActivity() {
         joined = false
         attempts = 0
         running = true
+        cycleGate.reset()
         Prefs.setRunning(this, true)
         window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         ContextCompat.startForegroundService(
@@ -97,7 +99,8 @@ class MainActivity : AppCompatActivity() {
         )
         Notifier.updateProgress(this, "Clicker running…", silent = true)
         setStatus("Starting — base ${interval}s ±${Prefs.INTERVAL_JITTER_SECONDS}s")
-        // Let the page settle, then begin
+        // Drop any stale callbacks so Start cannot stack two loops
+        handler.removeCallbacksAndMessages(null)
         handler.postDelayed(loopRunnable, 3000)
         Toast.makeText(
             this,
@@ -109,6 +112,7 @@ class MainActivity : AppCompatActivity() {
     private fun stopClicker(message: String) {
         running = false
         Prefs.setRunning(this, false)
+        cycleGate.reset()
         handler.removeCallbacksAndMessages(null)
         window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         stopService(Intent(this, ClickerForegroundService::class.java))
@@ -119,7 +123,13 @@ class MainActivity : AppCompatActivity() {
         if (!running || joined) return
         if (!pageLoaded) {
             setStatus("Waiting for page to finish loading…")
+            handler.removeCallbacks(loopRunnable)
             handler.postDelayed(loopRunnable, 2000)
+            return
+        }
+        // One cycle at a time — ignore overlapping timer fires
+        if (!cycleGate.tryBegin()) {
+            setStatus("Skipping overlapping cycle (already in flight)")
             return
         }
 
@@ -129,31 +139,33 @@ class MainActivity : AppCompatActivity() {
 
         eval(JsScripts.CLICK_JOIN_QUEUE) { clickResult ->
             val cleaned = cleanJsResult(clickResult)
-            if (cleaned.startsWith("NOT_FOUND")) {
-                setStatus("Attempt $attempts: Join Queue not found on page — retrying")
-                scheduleNext()
+            if (cleaned.startsWith("NOT_FOUND") || cleaned.startsWith("CLICK_ERROR")) {
+                setStatus("Attempt $attempts: $cleaned — retrying")
+                finishCycleAndScheduleNext()
                 return@eval
             }
 
+            // Exactly one DOM click was dispatched for this cycle
+            cycleGate.recordSingleClick()
             setStatus("Attempt $attempts: click sent ($cleaned) — checking result…")
-            // Wait for Feather to show either red error or success UI
             handler.postDelayed({
-                if (!running || joined) return@postDelayed
+                if (!running || joined) {
+                    cycleGate.end()
+                    return@postDelayed
+                }
                 eval(JsScripts.CHECK_STATE) { stateRaw ->
                     val state = cleanJsResult(stateRaw)
-                    when {
-                        state == "SUCCESS" -> {
-                            confirmSuccess()
-                        }
-                        state == "FAILED_ERROR" -> {
-                            setStatus("Attempt $attempts: click landed but join failed (error on page) — retrying")
+                    when (state) {
+                        "SUCCESS" -> confirmSuccess()
+                        "FAILED_ERROR" -> {
+                            setStatus("Attempt $attempts: click landed but join failed — retrying")
                             Notifier.updateProgress(this, "Attempt $attempts failed — retrying", silent = true)
-                            scheduleNext()
+                            finishCycleAndScheduleNext()
                         }
                         else -> {
                             setStatus("Attempt $attempts: no success yet ($state) — retrying")
                             Notifier.updateProgress(this, "Attempt $attempts — retrying", silent = true)
-                            scheduleNext()
+                            finishCycleAndScheduleNext()
                         }
                     }
                 }
@@ -162,15 +174,17 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun confirmSuccess() {
-        // Second check so a flicker cannot notify early
         handler.postDelayed({
-            if (!running || joined) return@postDelayed
+            if (!running || joined) {
+                cycleGate.end()
+                return@postDelayed
+            }
             eval(JsScripts.CHECK_STATE) { stateRaw ->
                 if (cleanJsResult(stateRaw) == "SUCCESS") {
                     onJoined()
                 } else {
                     setStatus("Success not confirmed — keep retrying")
-                    scheduleNext()
+                    finishCycleAndScheduleNext()
                 }
             }
         }, 1500)
@@ -180,9 +194,13 @@ class MainActivity : AppCompatActivity() {
         if (joined) return
         joined = true
         stopClicker("Joined after $attempts attempts")
-        // Alert only on success
         Notifier.showJoined(this)
         Toast.makeText(this, "Successfully joined the queue", Toast.LENGTH_LONG).show()
+    }
+
+    private fun finishCycleAndScheduleNext() {
+        cycleGate.end()
+        scheduleNext()
     }
 
     private fun scheduleNext() {
@@ -193,10 +211,11 @@ class MainActivity : AppCompatActivity() {
             "${Prefs.status(this)}\nNext try in ${"%.1f".format(delay / 1000.0)}s " +
                 "(base ${base}s ±${Prefs.INTERVAL_JITTER_SECONDS}s)"
         )
+        // Ensure only one pending attempt is queued
+        handler.removeCallbacks(loopRunnable)
         handler.postDelayed(loopRunnable, delay)
     }
 
-    /** Reads the interval field, persists it, and returns the stored value. */
     private fun persistIntervalFromUi(): Int {
         val parsed = binding.intervalSeconds.text?.toString()?.trim()?.toIntOrNull()
             ?: Prefs.DEFAULT_INTERVAL_SECONDS

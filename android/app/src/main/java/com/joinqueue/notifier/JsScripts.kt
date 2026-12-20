@@ -2,8 +2,9 @@ package com.joinqueue.notifier
 
 object JsScripts {
     /**
-     * Finds Join Queue in the live DOM and fires real pointer/mouse/click events
-     * (works better with React than a bare .click() alone).
+     * Finds Join Queue and performs **exactly one** DOM click via element.click().
+     * Do not also dispatch a synthetic MouseEvent("click") — that caused double submits
+     * ("too many clicks") on Feather.
      */
     const val CLICK_JOIN_QUEUE = """
 (function() {
@@ -28,21 +29,8 @@ object JsScripts {
 
   try { target.scrollIntoView({block:'center', inline:'center'}); } catch (e) {}
 
-  var rect = target.getBoundingClientRect();
-  var x = rect.left + Math.max(rect.width / 2, 1);
-  var y = rect.top + Math.max(rect.height / 2, 1);
-  var opts = {bubbles:true, cancelable:true, composed:true, view:window, clientX:x, clientY:y, buttons:1};
-
-  ['pointerover','mouseover','pointerdown','mousedown','pointerup','mouseup','click'].forEach(function(type) {
-    try {
-      if (type.indexOf('pointer') === 0 && window.PointerEvent) {
-        target.dispatchEvent(new PointerEvent(type, opts));
-      } else {
-        target.dispatchEvent(new MouseEvent(type, opts));
-      }
-    } catch (e) {}
-  });
-  try { target.click(); } catch (e) {}
+  // Single click only — no extra pointer/mouse event storm and no second .click().
+  try { target.click(); } catch (e) { return 'CLICK_ERROR:' + (e && e.message ? e.message : 'unknown'); }
 
   return 'CLICKED:' + label(target).replace(/\s+/g,' ').slice(0, 80);
 })();
@@ -64,7 +52,7 @@ object JsScripts {
     });
 
   var successPhrase = /leave\s*queue|in\s*the\s*queue|already\s*in\s*(the\s*)?queue|you.?re\s*in\s*(the\s*)?queue|successfully\s*joined|queue\s*joined|waiting\s*in\s*(the\s*)?queue/i.test(bodyText);
-  var errorPhrase = /unable to join|could not join|failed to join|try again|not available|queue is full|no slots|unsuccessful|couldn.?t join|something went wrong/i.test(bodyText);
+  var errorPhrase = /unable to join|could not join|failed to join|try again|not available|queue is full|no slots|unsuccessful|couldn.?t join|something went wrong|too many clicks/i.test(bodyText);
 
   if (!hasJoin && successPhrase) return 'SUCCESS';
   if (hasJoin && errorPhrase) return 'FAILED_ERROR';

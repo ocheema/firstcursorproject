@@ -1,8 +1,6 @@
 package com.joinqueue.notifier
 
 import android.content.Context
-import kotlin.math.max
-import kotlin.random.Random
 
 object Prefs {
     private const val NAME = "joinqueue_prefs"
@@ -11,12 +9,10 @@ object Prefs {
         "https://feather.openai.com/campaigns/e27f8b7b-7b84-408b-801d-7437f012e1c1?tab=tasks&is_admin_view=false"
 
     /** Default base interval in seconds (matches prior ~10s click cadence). */
-    const val DEFAULT_INTERVAL_SECONDS = 10
+    const val DEFAULT_INTERVAL_SECONDS = ClickInterval.DEFAULT_BASE_SECONDS
 
     /** Randomization window applied around the base interval (± seconds). */
-    const val INTERVAL_JITTER_SECONDS = 3
-
-    private const val MIN_DELAY_MS = 1000L
+    const val INTERVAL_JITTER_SECONDS = ClickInterval.JITTER_SECONDS
 
     private fun prefs(context: Context) =
         context.getSharedPreferences(NAME, Context.MODE_PRIVATE)
@@ -54,14 +50,10 @@ object Prefs {
         prefs(context).edit().putString("status", status).apply()
     }
 
-    /**
-     * Next delay between click attempts: base interval ± 3 seconds,
-     * clamped to at least 1 second.
-     */
-    fun nextClickDelayMs(context: Context): Long {
-        val baseMs = clickIntervalSeconds(context) * 1000L
-        val jitterMs = INTERVAL_JITTER_SECONDS * 1000L
-        val delay = baseMs + Random.nextLong(-jitterMs, jitterMs + 1)
-        return max(MIN_DELAY_MS, delay)
-    }
+    /** Next delay between click attempts: base ± 3s, floored at 1s. */
+    fun nextClickDelayMs(context: Context): Long =
+        ClickInterval.nextDelayMs(
+            baseSeconds = clickIntervalSeconds(context),
+            jitterSeconds = INTERVAL_JITTER_SECONDS
+        )
 }
