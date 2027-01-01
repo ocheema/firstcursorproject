@@ -8,10 +8,7 @@ object Prefs {
     const val DEFAULT_URL =
         "https://feather.openai.com/campaigns/e27f8b7b-7b84-408b-801d-7437f012e1c1?tab=tasks&is_admin_view=false"
 
-    /** Default base interval in seconds (matches prior ~10s click cadence). */
     const val DEFAULT_INTERVAL_SECONDS = ClickInterval.DEFAULT_BASE_SECONDS
-
-    /** Randomization window applied around the base interval (± seconds). */
     const val INTERVAL_JITTER_SECONDS = ClickInterval.JITTER_SECONDS
 
     private fun prefs(context: Context) =
@@ -30,6 +27,15 @@ object Prefs {
     fun status(context: Context): String =
         prefs(context).getString("status", "idle") ?: "idle"
 
+    fun scheduleEnabled(context: Context): Boolean =
+        prefs(context).getBoolean("schedule_enabled", true)
+
+    fun scheduleHour(context: Context): Int =
+        prefs(context).getInt("schedule_hour", ScheduleClock.DEFAULT_HOUR).coerceIn(0, 23)
+
+    fun scheduleMinute(context: Context): Int =
+        prefs(context).getInt("schedule_minute", ScheduleClock.DEFAULT_MINUTE).coerceIn(0, 59)
+
     fun save(context: Context, campaignUrl: String) {
         prefs(context).edit()
             .putString("campaign_url", campaignUrl.trim())
@@ -42,6 +48,17 @@ object Prefs {
             .apply()
     }
 
+    fun setScheduleEnabled(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean("schedule_enabled", enabled).apply()
+    }
+
+    fun setScheduleTime(context: Context, hour: Int, minute: Int) {
+        prefs(context).edit()
+            .putInt("schedule_hour", hour.coerceIn(0, 23))
+            .putInt("schedule_minute", minute.coerceIn(0, 59))
+            .apply()
+    }
+
     fun setRunning(context: Context, running: Boolean) {
         prefs(context).edit().putBoolean("running", running).apply()
     }
@@ -50,10 +67,16 @@ object Prefs {
         prefs(context).edit().putString("status", status).apply()
     }
 
-    /** Next delay between click attempts: base ± 3s, floored at 1s. */
     fun nextClickDelayMs(context: Context): Long =
         ClickInterval.nextDelayMs(
             baseSeconds = clickIntervalSeconds(context),
             jitterSeconds = INTERVAL_JITTER_SECONDS
+        )
+
+    fun nextScheduledStartEpochMs(context: Context, nowEpochMs: Long = System.currentTimeMillis()): Long =
+        ScheduleClock.nextTriggerEpochMs(
+            hour = scheduleHour(context),
+            minute = scheduleMinute(context),
+            nowEpochMs = nowEpochMs
         )
 }
